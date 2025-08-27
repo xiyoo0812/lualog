@@ -2,7 +2,7 @@
 c++和lua通用的多线程日志库
 
 # 依赖
-- c++17
+- c++20
 - [lua](https://github.com/xiyoo0812/lua.git)5.2以上
 - [luakit](https://github.com/xiyoo0812/luakit.git)一个luabind库
 - 项目路径如下<br>
