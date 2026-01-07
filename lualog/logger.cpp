@@ -88,7 +88,8 @@ namespace logger {
         auto logtxt = msg->format(prefix_, suffix_, color());
         size_t msize = logtxt.size();
         if (size_ + msize >= USHRT_MAX) flush(logtime);
-        raw_write(logtxt, msize);
+        if (output_) output_(logtxt.c_str(), logtxt.size(), (int)msg->level());
+        else raw_write(logtxt, msize);
     }
 
     // class stdio_dest
@@ -128,6 +129,7 @@ namespace logger {
     void log_file_base::flush(const zone_time& time) {
         if (size_ == 0) return;
         file_->write(log_buf_, size_);
+        file_->flush();
         size_ = 0;
     }
 
@@ -140,12 +142,13 @@ namespace logger {
         size_ += size;
     }
 
-    void log_file_base::create(fspath file_path, sstring file_name) {
+    void log_file_base::create(fspath file_path, sstring file_name, const zone_time& time) {
         if (file_) {
             file_->flush();
             file_->close();
         }
         file_path.append(file_name);
+        file_time_ = time.get_local_time();
         file_ = std::make_unique<std::ofstream>(file_path, std::ios::binary | std::ios::out | std::ios::app);
     }
 
@@ -173,7 +176,7 @@ namespace logger {
         if (file_ == nullptr || rolling_evaler_.eval(file_time_, time) || line_ > max_line_) {
             try {
                 create_directories(log_path_);
-                create(log_path_, new_log_file_name(time));
+                create(log_path_, new_log_file_name(time), time);
             } catch (...) {}
             assert(file_);
         }
@@ -192,7 +195,7 @@ namespace logger {
         log_path_ = log_path;
         zone_ = const_cast<time_zone*>(current_zone());
         service_ = std::format("{}-{}", service, index);
-        try { 
+        try {
             create_directories(log_path_);
             add_dest(service);
             //启动日志线程
@@ -259,7 +262,7 @@ namespace logger {
                 create_directories(logger_path);
                 auto ztime = zoned_time(zone_, time_point_cast<milliseconds>(system_clock::now()));
                 auto logfile = std::make_shared<log_file_base>(max_line_, ztime);
-                logfile->create(logger_path, fname);
+                logfile->create(logger_path, fname, ztime);
                 logfile->ignore_prefix(true);
                 dest_features_.insert(std::make_pair(feature, logfile));
             } catch (...) {}
@@ -325,7 +328,7 @@ namespace logger {
         for (auto dest : dest_lvls_)
             dest.second->flush(time);
     }
-   
+
     void log_service::run(std::stop_token stoken) {
         std::this_thread::sleep_for(milliseconds(100));
         while (true) {
@@ -352,10 +355,11 @@ namespace logger {
                 agent->recycle(logmsgs);
                 logmsgs->clear();
             }
-            flush();
             if (empty) {
                 if (!running_) break;
                 std::this_thread::sleep_for(milliseconds(50));
+            } else {
+                flush();
             }
         }
     }
@@ -371,7 +375,7 @@ namespace logger {
         }
     }
 
-    void log_agent::attach(wptr<log_service> service) { 
+    void log_agent::attach(wptr<log_service> service) {
         service_ = service;
         if (auto lservice = service_.lock(); lservice) {
             lservice->add_agent(this);
