@@ -28,12 +28,14 @@ struct std::formatter<lua_variant> {
 
 namespace logger {
 
+    thread_local luabuf llbuf;
     thread_local shared_ptr<log_agent> s_agent = make_shared<log_agent>();
     static shared_ptr<log_service> s_logger = make_shared<log_service>();
 
     const int LOG_FLAG_FORMAT = 1;
     const int LOG_FLAG_PRETTY = 2;
     const int LOG_FLAG_MONITOR = 4;
+
     lua_variant read_args(lua_State* L, int flag, int index) {
         switch (lua_type(L, index)) {
         case LUA_TNIL: return vstring("nil");
@@ -42,19 +44,14 @@ namespace logger {
         case LUA_TUSERDATA:  return vstring("userdata");
         case LUA_TLIGHTUSERDATA: return vstring("userdata");
         case LUA_TBOOLEAN: return vstring(lua_toboolean(L, index) ? "true" : "false");
-        case LUA_TSTRING: {
-            size_t len;
-            const char* buf = lua_tolstring(L, index, &len);
-            return vstring(buf, len);
-        }
+        case LUA_TSTRING: return lua_to_native<vstring>(L, index);
         case LUA_TTABLE:
             if ((flag & LOG_FLAG_FORMAT) == LOG_FLAG_FORMAT) {
-                auto buf = luakit::get_buff();
-                buf->clean();
-                serialize_one(L, buf, index, 1, (flag & LOG_FLAG_PRETTY) == LOG_FLAG_PRETTY);
-                return string((char*)buf->head(), buf->size());
+                llbuf.clean();
+                serialize_one(L, &llbuf, index, 1, (flag & LOG_FLAG_PRETTY) == LOG_FLAG_PRETTY);
+                return string((char*)llbuf.head(), llbuf.size());
             }
-            return vstring(luaL_tolstring(L, index, nullptr));
+            return lua_to_native<vstring>(L, index);
         case LUA_TNUMBER:
             if (lua_isinteger(L, index)) {
                 return lua_tointeger(L, index);
@@ -65,13 +62,12 @@ namespace logger {
     }
 
     int zformat(lua_State* L, log_level lvl, cpchar tag, cpchar trace_id, cpchar feature, size_t flag, sstring&& msg) {
-        if (trace_id) msg = std::format("[T-{}]{}", trace_id, msg);
         if ((flag & LOG_FLAG_MONITOR) == LOG_FLAG_MONITOR) {
             lua_pushlstring(L, msg.c_str(), msg.size());
-            s_agent->output(lvl, std::move(msg), tag, feature);
+            s_agent->output(lvl, std::move(msg), tag, feature, trace_id);
             return 1;
         }
-        s_agent->output(lvl, std::move(msg), tag, feature);
+        s_agent->output(lvl, std::move(msg), tag, feature, trace_id);
         return 0;
     }
 
@@ -168,11 +164,9 @@ namespace logger {
         lualog.set_function("filter", [](int lv, bool on) { s_agent->filter((log_level)lv, on); });
         lualog.set_function("is_filter", [](int lv) { return s_agent->is_filter((log_level)lv); });
         lualog.set_function("del_dest", [](cpchar feature) { s_logger->del_dest(feature); });
-        lualog.set_function("del_lvl_dest", [](int lv) { s_logger->del_lvl_dest((log_level)lv); });
-        lualog.set_function("add_lvl_dest", [](int lv) { return s_logger->add_lvl_dest((log_level)lv); });
+        lualog.set_function("del_lvl_dest", [](size_t lv) { s_logger->del_lvl_dest(lv); });
+        lualog.set_function("add_lvl_dest", [](size_t lv) { return s_logger->add_lvl_dest(lv); });
         lualog.set_function("set_rolling_type", [](rolling_type type) { s_logger->set_rolling_type(type); });
-        lualog.set_function("ignore_prefix", [](cpchar feature, bool prefix) { s_logger->ignore_prefix(feature, prefix); });
-        lualog.set_function("ignore_suffix", [](cpchar feature, bool suffix) { s_logger->ignore_suffix(feature, suffix); });
         lualog.set_function("add_dest", [](cpchar feature) { return s_logger->add_dest(feature); });
         lualog.set_function("add_file_dest", [](cpchar feature, cpchar fname) { return s_logger->add_file_dest(feature, fname); });
         lualog.set_function("option", [](fspath log_path, cpchar service, cpchar index) { return s_logger->option(log_path, service, index); });
